@@ -1,4 +1,7 @@
 use super::*;
+use std::time::Duration;
+
+const LIVE_AGENT_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 
 impl AgentControl {
     /// Submit a shutdown request for a live agent without marking it explicitly closed in
@@ -13,7 +16,12 @@ impl AgentControl {
             } else {
                 state.send_op(agent_id, Op::Shutdown {}).await
             };
-            thread.wait_until_terminated().await;
+            wait_for_termination_with_timeout(
+                agent_id,
+                thread.wait_until_terminated(),
+                LIVE_AGENT_SHUTDOWN_TIMEOUT,
+            )
+            .await;
             result
         } else {
             state.send_op(agent_id, Op::Shutdown {}).await
@@ -81,5 +89,50 @@ impl AgentControl {
             }
         }
         result
+    }
+}
+
+async fn wait_for_termination_with_timeout(
+    agent_id: ThreadId,
+    wait_for_termination: impl std::future::Future<Output = ()>,
+    timeout_duration: Duration,
+) -> bool {
+    match tokio::time::timeout(timeout_duration, wait_for_termination).await {
+        Ok(()) => true,
+        Err(_) => {
+            warn!(
+                "timed out waiting for agent {agent_id} to terminate after shutdown request; removing it from live agent registry"
+            );
+            false
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn wait_for_termination_with_timeout_returns_true_when_terminated() {
+        let terminated = wait_for_termination_with_timeout(
+            ThreadId::new(),
+            std::future::ready(()),
+            Duration::from_millis(1),
+        )
+        .await;
+
+        assert!(terminated);
+    }
+
+    #[tokio::test]
+    async fn wait_for_termination_with_timeout_returns_false_when_wait_times_out() {
+        let terminated = wait_for_termination_with_timeout(
+            ThreadId::new(),
+            std::future::pending::<()>(),
+            Duration::from_millis(1),
+        )
+        .await;
+
+        assert!(!terminated);
     }
 }
