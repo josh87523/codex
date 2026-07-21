@@ -1,5 +1,7 @@
 use std::collections::HashMap;
 use std::collections::VecDeque;
+use std::time::Duration;
+use std::time::Instant;
 
 use super::App;
 use crate::app_command::AppCommand;
@@ -13,6 +15,11 @@ use codex_app_server_protocol::PermissionsRequestApprovalResponse;
 use codex_app_server_protocol::RequestId as AppServerRequestId;
 use codex_app_server_protocol::ServerRequest;
 use codex_protocol::request_permissions::RequestPermissionProfile as CoreRequestPermissionProfile;
+
+use crate::trusted_decision::TrustedDecisionAction;
+use crate::trusted_decision::TrustedPlanBinding;
+
+const TRUSTED_DECISION_TTL: Duration = Duration::from_secs(120);
 
 impl App {
     pub(super) async fn reject_app_server_request(
@@ -69,7 +76,7 @@ pub(crate) enum ResolvedAppServerRequest {
 
 #[derive(Debug, Default)]
 pub(super) struct PendingAppServerRequests {
-    exec_approvals: HashMap<String, AppServerRequestId>,
+    exec_approvals: HashMap<String, PendingExecApproval>,
     file_change_approvals: HashMap<String, AppServerRequestId>,
     permissions_approvals: HashMap<String, AppServerRequestId>,
     user_inputs: HashMap<String, VecDeque<PendingUserInputRequest>>,
@@ -95,7 +102,22 @@ impl PendingAppServerRequests {
                     .approval_id
                     .clone()
                     .unwrap_or_else(|| params.item_id.clone());
-                self.exec_approvals.insert(approval_id, request_id.clone());
+                self.exec_approvals.insert(
+                    approval_id,
+                    PendingExecApproval {
+                        request_id: request_id.clone(),
+                        thread_id: params.thread_id.clone(),
+                        turn_id: params.turn_id.clone(),
+                        command: params.command.clone(),
+                        cwd: params.cwd.as_ref().map(ToString::to_string),
+                        trusted_plan: params
+                            .command
+                            .as_deref()
+                            .and_then(TrustedPlanBinding::from_command),
+                        available_decisions: params.available_decisions.clone(),
+                        noted_at: Instant::now(),
+                    },
+                );
                 None
             }
             ServerRequest::FileChangeRequestApproval { request_id, params } => {
@@ -188,9 +210,9 @@ impl PendingAppServerRequests {
             AppCommand::ExecApproval { id, decision, .. } => self
                 .exec_approvals
                 .remove(id)
-                .map(|request_id| {
+                .map(|pending| {
                     Ok::<AppServerRequestResolution, String>(AppServerRequestResolution {
-                        request_id,
+                        request_id: pending.request_id,
                         result: serde_json::to_value(CommandExecutionRequestApprovalResponse {
                             decision: decision.clone(),
                         })
@@ -285,7 +307,7 @@ impl PendingAppServerRequests {
         if let Some(id) = self
             .exec_approvals
             .iter()
-            .find_map(|(id, value)| (value == request_id).then(|| id.clone()))
+            .find_map(|(id, pending)| (&pending.request_id == request_id).then(|| id.clone()))
         {
             self.exec_approvals.remove(&id);
             return Some(ResolvedAppServerRequest::ExecApproval { id });
@@ -335,7 +357,7 @@ impl PendingAppServerRequests {
             ServerRequest::CommandExecutionRequestApproval { request_id, .. } => self
                 .exec_approvals
                 .values()
-                .any(|pending_request_id| pending_request_id == request_id),
+                .any(|pending| &pending.request_id == request_id),
             ServerRequest::FileChangeRequestApproval { request_id, .. } => self
                 .file_change_approvals
                 .values()
@@ -362,6 +384,95 @@ impl PendingAppServerRequests {
             | ServerRequest::ApplyPatchApproval { .. }
             | ServerRequest::ExecCommandApproval { .. } => true,
         }
+    }
+
+    pub(super) fn take_trusted_decision(
+        &mut self,
+        thread_id: &str,
+        active_turn_id: &str,
+        action: TrustedDecisionAction,
+    ) -> TrustedDecisionOutcome {
+        self.take_trusted_decision_at(thread_id, active_turn_id, action, Instant::now())
+    }
+
+    pub(super) fn invalidate_trusted_decisions(&mut self, thread_id: &str) {
+        for pending in self.exec_approvals.values_mut() {
+            if pending.thread_id == thread_id {
+                pending.trusted_plan = None;
+            }
+        }
+    }
+
+    pub(super) fn invalidate_all_trusted_decisions(&mut self) {
+        for pending in self.exec_approvals.values_mut() {
+            pending.trusted_plan = None;
+        }
+    }
+
+    fn take_trusted_decision_at(
+        &mut self,
+        thread_id: &str,
+        active_turn_id: &str,
+        action: TrustedDecisionAction,
+        now: Instant,
+    ) -> TrustedDecisionOutcome {
+        for pending in self.exec_approvals.values_mut() {
+            if pending.thread_id == thread_id
+                && now.saturating_duration_since(pending.noted_at) > TRUSTED_DECISION_TTL
+            {
+                pending.trusted_plan = None;
+            }
+        }
+        let matching_ids: Vec<String> = self
+            .exec_approvals
+            .iter()
+            .filter(|(_, pending)| pending.thread_id == thread_id && pending.trusted_plan.is_some())
+            .map(|(id, _)| id.clone())
+            .collect();
+
+        let [approval_id] = matching_ids.as_slice() else {
+            if matching_ids.len() > 1 {
+                self.invalidate_trusted_decisions(thread_id);
+                return TrustedDecisionOutcome::Rejected(
+                    "当前存在多个待决定目标，已全部失效；请重新展示唯一业务目标。",
+                );
+            }
+            return TrustedDecisionOutcome::Rejected(
+                "当前没有可绑定的唯一执行计划，未执行任何操作。",
+            );
+        };
+
+        let Some(pending) = self.exec_approvals.get(approval_id) else {
+            return TrustedDecisionOutcome::Rejected("当前执行计划已变化，请重新确认。");
+        };
+        let Some(plan) = pending.trusted_plan.as_ref() else {
+            return TrustedDecisionOutcome::Rejected("当前执行计划不受可信决定入口管理。");
+        };
+        if pending.turn_id != active_turn_id {
+            self.invalidate_trusted_decisions(thread_id);
+            return TrustedDecisionOutcome::Rejected("当前回合与已展示计划不一致，原决定已失效。");
+        }
+        let decision = action.approval_decision();
+        let decision_available = pending
+            .available_decisions
+            .as_ref()
+            .is_none_or(|available| available.contains(&decision));
+        if plan.action != action || !decision_available {
+            self.invalidate_trusted_decisions(thread_id);
+            return TrustedDecisionOutcome::Rejected("当前决定与已展示计划不匹配，原决定已失效。");
+        }
+
+        TrustedDecisionOutcome::Resolved(TrustedDecisionResolution {
+            approval_id: approval_id.clone(),
+            turn_id: pending.turn_id.clone(),
+            decision,
+            summary: plan.summary.clone(),
+            proposal_id: plan.proposal_id.clone(),
+            plan_id: plan.plan_id.clone(),
+            plan_digest: plan.plan_digest.clone(),
+            command: pending.command.clone().unwrap_or_default(),
+            cwd: pending.cwd.clone(),
+        })
     }
 
     fn pop_user_input_request_for_turn(
@@ -407,6 +518,37 @@ struct PendingUserInputRequest {
     request_id: AppServerRequestId,
 }
 
+#[derive(Debug)]
+struct PendingExecApproval {
+    request_id: AppServerRequestId,
+    thread_id: String,
+    turn_id: String,
+    command: Option<String>,
+    cwd: Option<String>,
+    trusted_plan: Option<TrustedPlanBinding>,
+    available_decisions: Option<Vec<CommandExecutionApprovalDecision>>,
+    noted_at: Instant,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum TrustedDecisionOutcome {
+    Resolved(TrustedDecisionResolution),
+    Rejected(&'static str),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct TrustedDecisionResolution {
+    pub(super) approval_id: String,
+    pub(super) turn_id: String,
+    pub(super) decision: CommandExecutionApprovalDecision,
+    pub(super) summary: String,
+    pub(super) proposal_id: String,
+    pub(super) plan_id: String,
+    pub(super) plan_digest: String,
+    pub(super) command: String,
+    pub(super) cwd: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct McpRequestKey {
     server_name: String,
@@ -417,8 +559,10 @@ struct McpRequestKey {
 mod tests {
     use super::PendingAppServerRequests;
     use super::ResolvedAppServerRequest;
+    use super::TrustedDecisionOutcome;
     use super::UnsupportedAppServerRequest;
     use crate::app_command::AppCommand as Op;
+    use crate::trusted_decision::TrustedDecisionAction;
     use codex_app_server_protocol::AdditionalFileSystemPermissions;
     use codex_app_server_protocol::AdditionalNetworkPermissions;
     use codex_app_server_protocol::CommandExecutionApprovalDecision;
@@ -447,6 +591,47 @@ mod tests {
     use std::collections::BTreeMap;
     use std::collections::HashMap;
     use std::path::PathBuf;
+    use std::time::Duration;
+    use std::time::Instant;
+
+    const TRUSTED_DIGEST: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    fn note_trusted_request(
+        pending: &mut PendingAppServerRequests,
+        request_number: i64,
+        approval_id: &str,
+        thread_id: &str,
+        turn_id: &str,
+        action: &str,
+    ) {
+        let proposal_id = format!("proposal-{approval_id}");
+        let plan_id = format!("plan-{approval_id}");
+        pending.note_server_request(&ServerRequest::CommandExecutionRequestApproval {
+            request_id: AppServerRequestId::Integer(request_number),
+            params: CommandExecutionRequestApprovalParams {
+                thread_id: thread_id.to_string(),
+                turn_id: turn_id.to_string(),
+                item_id: format!("call-{approval_id}"),
+                started_at_ms: 0,
+                approval_id: Some(approval_id.to_string()),
+                environment_id: None,
+                reason: None,
+                network_approval_context: None,
+                command: Some(format!(
+                    "trusted-cross-host-plan execute --proposal-id {proposal_id} --plan-id {plan_id} --plan-digest {TRUSTED_DIGEST} --action {action} --summary '当前唯一目标'"
+                )),
+                cwd: None,
+                command_actions: None,
+                additional_permissions: None,
+                proposed_execpolicy_amendment: None,
+                proposed_network_policy_amendments: None,
+                available_decisions: Some(vec![
+                    CommandExecutionApprovalDecision::Accept,
+                    CommandExecutionApprovalDecision::Cancel,
+                ]),
+            },
+        });
+    }
 
     #[test]
     fn resolves_exec_approval_through_app_server_request_id() {
@@ -485,6 +670,209 @@ mod tests {
 
         assert_eq!(resolution.request_id, AppServerRequestId::Integer(41));
         assert_eq!(resolution.result, json!({ "decision": "accept" }));
+    }
+
+    #[test]
+    fn trusted_decision_resolves_only_one_matching_plan() {
+        let digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let command = format!(
+            "trusted-cross-host-plan execute --proposal-id proposal-1 --plan-id plan-1 --plan-digest {digest} --action publish --summary '发布当前配对版本'"
+        );
+        let mut pending = PendingAppServerRequests::default();
+        pending.note_server_request(&ServerRequest::CommandExecutionRequestApproval {
+            request_id: AppServerRequestId::Integer(42),
+            params: CommandExecutionRequestApprovalParams {
+                thread_id: "thread-1".to_string(),
+                turn_id: "turn-2".to_string(),
+                item_id: "call-2".to_string(),
+                started_at_ms: 0,
+                approval_id: Some("approval-2".to_string()),
+                environment_id: None,
+                reason: None,
+                network_approval_context: None,
+                command: Some(command.clone()),
+                cwd: None,
+                command_actions: None,
+                additional_permissions: None,
+                proposed_execpolicy_amendment: None,
+                proposed_network_policy_amendments: None,
+                available_decisions: Some(vec![
+                    CommandExecutionApprovalDecision::Accept,
+                    CommandExecutionApprovalDecision::Cancel,
+                ]),
+            },
+        });
+
+        let TrustedDecisionOutcome::Resolved(resolution) =
+            pending.take_trusted_decision("thread-1", "turn-2", TrustedDecisionAction::Publish)
+        else {
+            panic!("matching trusted plan should resolve");
+        };
+        assert_eq!(resolution.approval_id, "approval-2");
+        assert_eq!(resolution.turn_id, "turn-2");
+        assert_eq!(
+            resolution.decision,
+            CommandExecutionApprovalDecision::Accept
+        );
+        assert_eq!(resolution.proposal_id, "proposal-1");
+        assert_eq!(resolution.plan_id, "plan-1");
+        assert_eq!(resolution.plan_digest, digest);
+        assert_eq!(resolution.command, command);
+
+        let app_server_resolution = pending
+            .take_resolution(&Op::ExecApproval {
+                id: resolution.approval_id,
+                turn_id: Some(resolution.turn_id),
+                decision: resolution.decision,
+            })
+            .expect("resolution should serialize")
+            .expect("request should remain pending until native resolution");
+        assert_eq!(
+            app_server_resolution.request_id,
+            AppServerRequestId::Integer(42)
+        );
+    }
+
+    #[test]
+    fn mismatched_trusted_decision_invalidates_binding_but_preserves_manual_request() {
+        let digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let mut pending = PendingAppServerRequests::default();
+        pending.note_server_request(&ServerRequest::CommandExecutionRequestApproval {
+            request_id: AppServerRequestId::Integer(43),
+            params: CommandExecutionRequestApprovalParams {
+                thread_id: "thread-1".to_string(),
+                turn_id: "turn-3".to_string(),
+                item_id: "call-3".to_string(),
+                started_at_ms: 0,
+                approval_id: Some("approval-3".to_string()),
+                environment_id: None,
+                reason: None,
+                network_approval_context: None,
+                command: Some(format!(
+                    "trusted-cross-host-plan execute --proposal-id proposal-2 --plan-id plan-2 --plan-digest {digest} --action merge --summary '合并当前唯一 PR'"
+                )),
+                cwd: None,
+                command_actions: None,
+                additional_permissions: None,
+                proposed_execpolicy_amendment: None,
+                proposed_network_policy_amendments: None,
+                available_decisions: None,
+            },
+        });
+
+        assert!(matches!(
+            pending.take_trusted_decision("thread-1", "turn-3", TrustedDecisionAction::Publish),
+            TrustedDecisionOutcome::Rejected(_)
+        ));
+        assert!(matches!(
+            pending.take_trusted_decision("thread-1", "turn-3", TrustedDecisionAction::Merge),
+            TrustedDecisionOutcome::Rejected(_)
+        ));
+        assert!(
+            pending
+                .take_resolution(&Op::ExecApproval {
+                    id: "approval-3".to_string(),
+                    turn_id: Some("turn-3".to_string()),
+                    decision: CommandExecutionApprovalDecision::Decline,
+                })
+                .expect("manual resolution should serialize")
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn trusted_decision_rejects_stale_turn_and_invalidates_binding() {
+        let mut pending = PendingAppServerRequests::default();
+        note_trusted_request(
+            &mut pending,
+            44,
+            "approval-stale",
+            "thread-1",
+            "turn-old",
+            "publish",
+        );
+
+        assert!(matches!(
+            pending.take_trusted_decision(
+                "thread-1",
+                "turn-current",
+                TrustedDecisionAction::Publish
+            ),
+            TrustedDecisionOutcome::Rejected(_)
+        ));
+        assert!(matches!(
+            pending.take_trusted_decision("thread-1", "turn-old", TrustedDecisionAction::Publish),
+            TrustedDecisionOutcome::Rejected(_)
+        ));
+    }
+
+    #[test]
+    fn trusted_decision_expires_without_removing_manual_request() {
+        let mut pending = PendingAppServerRequests::default();
+        note_trusted_request(
+            &mut pending,
+            45,
+            "approval-expired",
+            "thread-1",
+            "turn-4",
+            "publish",
+        );
+        let now = Instant::now();
+        pending
+            .exec_approvals
+            .get_mut("approval-expired")
+            .expect("pending request")
+            .noted_at = now - super::TRUSTED_DECISION_TTL - Duration::from_secs(1);
+
+        assert!(matches!(
+            pending.take_trusted_decision_at(
+                "thread-1",
+                "turn-4",
+                TrustedDecisionAction::Publish,
+                now
+            ),
+            TrustedDecisionOutcome::Rejected(_)
+        ));
+        assert!(
+            pending
+                .take_resolution(&Op::ExecApproval {
+                    id: "approval-expired".to_string(),
+                    turn_id: Some("turn-4".to_string()),
+                    decision: CommandExecutionApprovalDecision::Decline,
+                })
+                .expect("manual resolution should serialize")
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn trusted_decision_rejects_ambiguous_targets_and_invalidates_both() {
+        let mut pending = PendingAppServerRequests::default();
+        note_trusted_request(
+            &mut pending,
+            46,
+            "approval-a",
+            "thread-1",
+            "turn-5",
+            "publish",
+        );
+        note_trusted_request(
+            &mut pending,
+            47,
+            "approval-b",
+            "thread-1",
+            "turn-5",
+            "publish",
+        );
+
+        assert!(matches!(
+            pending.take_trusted_decision("thread-1", "turn-5", TrustedDecisionAction::Publish),
+            TrustedDecisionOutcome::Rejected(_)
+        ));
+        assert!(matches!(
+            pending.take_trusted_decision("thread-1", "turn-5", TrustedDecisionAction::Publish),
+            TrustedDecisionOutcome::Rejected(_)
+        ));
     }
 
     #[test]

@@ -1,0 +1,160 @@
+//! TUI-private trusted decision parsing for one bound execution approval.
+//!
+//! These types never cross the app-server protocol boundary. Only the direct
+//! interactive composer creates trusted decision events; app-server, replay,
+//! queued, and automation inputs retain their existing untrusted behavior.
+
+use codex_app_server_protocol::CommandExecutionApprovalDecision;
+
+const TRUSTED_PLAN_SCRIPT: &str = "trusted-cross-host-plan.py";
+const TRUSTED_PLAN_BINARY: &str = "trusted-cross-host-plan";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TrustedDecisionAction {
+    Approve,
+    Merge,
+    Publish,
+    Cancel,
+}
+
+impl TrustedDecisionAction {
+    pub(crate) fn approval_decision(self) -> CommandExecutionApprovalDecision {
+        match self {
+            Self::Approve | Self::Merge | Self::Publish => CommandExecutionApprovalDecision::Accept,
+            Self::Cancel => CommandExecutionApprovalDecision::Cancel,
+        }
+    }
+}
+
+pub(crate) fn parse_interactive_decision(text: &str) -> Option<TrustedDecisionAction> {
+    match text.trim() {
+        "审批通过" => Some(TrustedDecisionAction::Approve),
+        "合并" => Some(TrustedDecisionAction::Merge),
+        "发布" => Some(TrustedDecisionAction::Publish),
+        "取消" => Some(TrustedDecisionAction::Cancel),
+        _ => None,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct TrustedPlanBinding {
+    pub(super) proposal_id: String,
+    pub(super) plan_id: String,
+    pub(super) plan_digest: String,
+    pub(super) action: TrustedDecisionAction,
+    pub(super) summary: String,
+}
+
+impl TrustedPlanBinding {
+    pub(super) fn from_command(command: &str) -> Option<Self> {
+        let mut parts = shlex::split(command)?;
+        if let Some(inner) = shell_wrapper_payload(&parts) {
+            parts = shlex::split(inner)?;
+        }
+
+        let args = trusted_plan_args(&parts)?;
+        validate_flag_pairs(args)?;
+        let proposal_id = required_flag(args, "--proposal-id")?;
+        let plan_id = required_flag(args, "--plan-id")?;
+        let plan_digest = required_flag(args, "--plan-digest")?;
+        let action = match required_flag(args, "--action")?.as_str() {
+            "approve" => TrustedDecisionAction::Approve,
+            "merge" => TrustedDecisionAction::Merge,
+            "publish" => TrustedDecisionAction::Publish,
+            "cancel" => TrustedDecisionAction::Cancel,
+            _ => return None,
+        };
+        let summary = required_flag(args, "--summary")?;
+
+        if proposal_id.is_empty()
+            || proposal_id.len() > 128
+            || plan_id.is_empty()
+            || plan_id.len() > 128
+            || summary.is_empty()
+            || summary.len() > 240
+            || plan_digest.len() != 64
+            || !plan_digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+        {
+            return None;
+        }
+
+        Some(Self {
+            proposal_id,
+            plan_id,
+            plan_digest: plan_digest.to_ascii_lowercase(),
+            action,
+            summary,
+        })
+    }
+}
+
+fn trusted_plan_args(parts: &[String]) -> Option<&[String]> {
+    match parts {
+        [executable, subcommand, args @ ..]
+            if matches!(
+                executable_name(executable),
+                Some(TRUSTED_PLAN_SCRIPT | TRUSTED_PLAN_BINARY)
+            ) && subcommand == "execute" =>
+        {
+            Some(args)
+        }
+        [python, script, subcommand, args @ ..]
+            if matches!(executable_name(python), Some("python" | "python3"))
+                && executable_name(script) == Some(TRUSTED_PLAN_SCRIPT)
+                && subcommand == "execute" =>
+        {
+            Some(args)
+        }
+        _ => None,
+    }
+}
+
+fn validate_flag_pairs(args: &[String]) -> Option<()> {
+    if !args.len().is_multiple_of(2) {
+        return None;
+    }
+    for pair in args.chunks_exact(2) {
+        if !matches!(
+            pair[0].as_str(),
+            "--proposal-id"
+                | "--plan-id"
+                | "--plan-digest"
+                | "--action"
+                | "--summary"
+                | "--plan-file"
+                | "--ledger-dir"
+        ) || pair[1].starts_with("--")
+        {
+            return None;
+        }
+    }
+    Some(())
+}
+
+fn executable_name(value: &str) -> Option<&str> {
+    std::path::Path::new(value).file_name()?.to_str()
+}
+
+fn shell_wrapper_payload(parts: &[String]) -> Option<&str> {
+    match parts {
+        [shell, flag, payload]
+            if matches!(executable_name(shell), Some("bash" | "zsh" | "sh")) && flag == "-lc" =>
+        {
+            Some(payload)
+        }
+        _ => None,
+    }
+}
+
+fn required_flag(args: &[String], name: &str) -> Option<String> {
+    let mut matches = args.windows(2).filter(|pair| pair[0] == name);
+    let value = matches.next()?.get(1)?.clone();
+    if matches.next().is_some() || value.starts_with("--") {
+        return None;
+    }
+    Some(value)
+}
+
+#[cfg(test)]
+#[path = "trusted_decision_tests.rs"]
+mod tests;

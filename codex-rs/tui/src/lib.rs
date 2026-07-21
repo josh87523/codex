@@ -187,6 +187,7 @@ mod thread_transcript;
 mod token_usage;
 mod tooltips;
 mod transcript_reflow;
+mod trusted_decision;
 mod tui;
 mod ui_consts;
 pub(crate) mod update_action;
