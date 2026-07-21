@@ -141,15 +141,37 @@ fn executable_name(value: &str) -> Option<&str> {
     std::path::Path::new(value).file_name()?.to_str()
 }
 
-fn shell_wrapper_payload(parts: &[String]) -> Option<&str> {
-    match parts {
-        [shell, flag, payload]
-            if matches!(executable_name(shell), Some("bash" | "zsh" | "sh")) && flag == "-lc" =>
-        {
-            Some(payload)
-        }
-        _ => None,
-    }
+fn contains_shell_metachar(value: &str) -> bool {
+    // Characters a POSIX shell treats as active. Trusted plan commands are argv
+    // only; any of these in a token means shell reconstruction could diverge
+    // from what was validated, so the binding is refused.
+    value.chars().any(|c| {
+        matches!(
+            c,
+            '$' | '`'
+                | ';'
+                | '|'
+                | '&'
+                | '<'
+                | '>'
+                | '('
+                | ')'
+                | '{'
+                | '}'
+                | '['
+                | ']'
+                | '*'
+                | '?'
+                | '~'
+                | '\\'
+                | '\n'
+                | '\r'
+        )
+    })
+}
+
+fn is_absolute_path(value: &str) -> bool {
+    std::path::Path::new(value).is_absolute()
 }
 
 fn required_flag(args: &[String], name: &str) -> Option<String> {
