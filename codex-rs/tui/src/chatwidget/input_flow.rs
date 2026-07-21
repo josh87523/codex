@@ -22,6 +22,17 @@ impl ChatWidget {
                 text,
                 text_elements,
             } => {
+                if let Some(action) = crate::trusted_decision::parse_interactive_decision(&text)
+                    && let Some(thread_id) = self.thread_id()
+                {
+                    self.app_event_tx
+                        .send(AppEvent::TrustedDecisionInput { thread_id, action });
+                    return;
+                }
+                if let Some(thread_id) = self.thread_id() {
+                    self.app_event_tx
+                        .send(AppEvent::TrustedDecisionContextChanged { thread_id });
+                }
                 let user_message = self.user_message_from_submission(text, text_elements);
                 if user_message.text.is_empty()
                     && user_message.local_images.is_empty()
