@@ -740,6 +740,49 @@ mod tests {
     }
 
     #[test]
+    fn trusted_cancel_declines_pending_even_when_plan_action_differs() {
+        // The user's intent to stop must resolve as a native Cancel/decline,
+        // even though the pending plan's own action is publish -- otherwise the
+        // approval survives and "取消" silently does nothing.
+        let digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let command = format!(
+            "/repo/scripts/trusted-cross-host-plan execute --proposal-id proposal-4 --plan-id plan-4 --plan-digest {digest} --action publish --summary '发布当前配对版本'"
+        );
+        let mut pending = PendingAppServerRequests::default();
+        pending.note_server_request(&ServerRequest::CommandExecutionRequestApproval {
+            request_id: AppServerRequestId::Integer(44),
+            params: CommandExecutionRequestApprovalParams {
+                thread_id: "thread-1".to_string(),
+                turn_id: "turn-4".to_string(),
+                item_id: "call-4".to_string(),
+                started_at_ms: 0,
+                approval_id: Some("approval-4".to_string()),
+                environment_id: None,
+                reason: None,
+                network_approval_context: None,
+                command: Some(command.clone()),
+                cwd: None,
+                command_actions: None,
+                additional_permissions: None,
+                proposed_execpolicy_amendment: None,
+                proposed_network_policy_amendments: None,
+                available_decisions: Some(vec![
+                    CommandExecutionApprovalDecision::Accept,
+                    CommandExecutionApprovalDecision::Cancel,
+                ]),
+            },
+        });
+
+        let TrustedDecisionOutcome::Resolved(resolution) =
+            pending.take_trusted_decision("thread-1", "turn-4", TrustedDecisionAction::Cancel)
+        else {
+            panic!("cancel must resolve as a native decline even on a publish plan");
+        };
+        assert_eq!(resolution.approval_id, "approval-4");
+        assert_eq!(resolution.decision, CommandExecutionApprovalDecision::Cancel);
+    }
+
+    #[test]
     fn mismatched_trusted_decision_invalidates_binding_but_preserves_manual_request() {
         let digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
         let mut pending = PendingAppServerRequests::default();
