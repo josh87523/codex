@@ -454,11 +454,16 @@ impl PendingAppServerRequests {
             return TrustedDecisionOutcome::Rejected("当前回合与已展示计划不一致，原决定已失效。");
         }
         let decision = action.approval_decision();
-        let decision_available = pending
-            .available_decisions
-            .as_ref()
-            .is_none_or(|available| available.contains(&decision));
-        if plan.action != action || !decision_available {
+        // A cancel is always a valid response to a pending plan: the user's
+        // intent to stop must resolve as a native decline, even when the plan's
+        // own action differs. Accept-side actions must still match exactly.
+        let is_cancel = action == TrustedDecisionAction::Cancel;
+        let decision_available = is_cancel
+            || pending
+                .available_decisions
+                .as_ref()
+                .is_none_or(|available| available.contains(&decision));
+        if (!is_cancel && plan.action != action) || !decision_available {
             self.invalidate_trusted_decisions(thread_id);
             return TrustedDecisionOutcome::Rejected("当前决定与已展示计划不匹配，原决定已失效。");
         }
