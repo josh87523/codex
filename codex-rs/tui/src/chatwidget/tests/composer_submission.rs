@@ -42,10 +42,10 @@ async fn exact_trusted_decision_only_comes_from_direct_composer_submission() {
         },
         /*had_modal_or_popup*/ false,
     );
-    assert!(std::iter::from_fn(|| rx.try_recv().ok()).all(|event| !matches!(
-        event,
-        AppEvent::TrustedDecisionInput { .. }
-    )));
+    assert!(
+        std::iter::from_fn(|| rx.try_recv().ok())
+            .all(|event| !matches!(event, AppEvent::TrustedDecisionInput { .. }))
+    );
 }
 
 #[tokio::test]
@@ -63,12 +63,14 @@ async fn ordinary_direct_message_invalidates_trusted_decision_context() {
         /*had_modal_or_popup*/ false,
     );
 
-    assert!(std::iter::from_fn(|| rx.try_recv().ok()).any(|event| matches!(
-        event,
-        AppEvent::TrustedDecisionContextChanged {
-            thread_id: observed_thread_id,
-        } if observed_thread_id == thread_id
-    )));
+    assert!(
+        std::iter::from_fn(|| rx.try_recv().ok()).any(|event| matches!(
+            event,
+            AppEvent::TrustedDecisionContextChanged {
+                thread_id: observed_thread_id,
+            } if observed_thread_id == thread_id
+        ))
+    );
 }
 
 #[tokio::test]
