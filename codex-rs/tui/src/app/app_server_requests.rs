@@ -624,7 +624,7 @@ mod tests {
                 reason: None,
                 network_approval_context: None,
                 command: Some(format!(
-                    "trusted-cross-host-plan execute --proposal-id {proposal_id} --plan-id {plan_id} --plan-digest {TRUSTED_DIGEST} --action {action} --summary '当前唯一目标'"
+                    "/repo/scripts/trusted-cross-host-plan execute --proposal-id {proposal_id} --plan-id {plan_id} --plan-digest {TRUSTED_DIGEST} --action {action} --summary '当前唯一目标'"
                 )),
                 cwd: None,
                 command_actions: None,
@@ -682,7 +682,7 @@ mod tests {
     fn trusted_decision_resolves_only_one_matching_plan() {
         let digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
         let command = format!(
-            "trusted-cross-host-plan execute --proposal-id proposal-1 --plan-id plan-1 --plan-digest {digest} --action publish --summary '发布当前配对版本'"
+            "/repo/scripts/trusted-cross-host-plan execute --proposal-id proposal-1 --plan-id plan-1 --plan-digest {digest} --action publish --summary '发布当前配对版本'"
         );
         let mut pending = PendingAppServerRequests::default();
         pending.note_server_request(&ServerRequest::CommandExecutionRequestApproval {
@@ -755,7 +755,7 @@ mod tests {
                 reason: None,
                 network_approval_context: None,
                 command: Some(format!(
-                    "trusted-cross-host-plan execute --proposal-id proposal-2 --plan-id plan-2 --plan-digest {digest} --action merge --summary '合并当前唯一 PR'"
+                    "/repo/scripts/trusted-cross-host-plan execute --proposal-id proposal-2 --plan-id plan-2 --plan-digest {digest} --action merge --summary '合并当前唯一 PR'"
                 )),
                 cwd: None,
                 command_actions: None,
