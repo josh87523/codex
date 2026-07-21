@@ -95,17 +95,25 @@ impl TrustedPlanBinding {
 }
 
 fn trusted_plan_args(parts: &[String]) -> Option<&[String]> {
+    // The executor (or the script it runs) must be referenced by an absolute
+    // path, never a bare name resolved through $PATH -- a same-basename binary
+    // planted elsewhere must not be able to collect a one-word approval.
+    // (Anchoring to the canonical install path frozen in the paired manifest is
+    // the stronger follow-up before live activation.)
     match parts {
         [executable, subcommand, args @ ..]
-            if matches!(
-                executable_name(executable),
-                Some(TRUSTED_PLAN_SCRIPT | TRUSTED_PLAN_BINARY)
-            ) && subcommand == "execute" =>
+            if is_absolute_path(executable)
+                && matches!(
+                    executable_name(executable),
+                    Some(TRUSTED_PLAN_SCRIPT | TRUSTED_PLAN_BINARY)
+                )
+                && subcommand == "execute" =>
         {
             Some(args)
         }
         [python, script, subcommand, args @ ..]
             if matches!(executable_name(python), Some("python" | "python3"))
+                && is_absolute_path(script)
                 && executable_name(script) == Some(TRUSTED_PLAN_SCRIPT)
                 && subcommand == "execute" =>
         {
