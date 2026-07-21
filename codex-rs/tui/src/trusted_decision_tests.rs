@@ -69,6 +69,22 @@ fn rejects_non_absolute_executable() {
 }
 
 #[test]
+fn executable_authorization_requires_absolute_and_honors_pin() {
+    // Bare / relative names are never authorized.
+    assert!(!executable_is_authorized("trusted-cross-host-plan", None));
+    assert!(!executable_is_authorized("./trusted-cross-host-plan", None));
+    // Absolute is the floor when no canonical path is pinned.
+    assert!(executable_is_authorized("/opt/tools/trusted-cross-host-plan", None));
+    // With a pin, only the exact canonical path passes; a same-basename binary
+    // planted elsewhere is refused.
+    let pin = Some("/srv/promoted/trusted-cross-host-plan");
+    assert!(executable_is_authorized("/srv/promoted/trusted-cross-host-plan", pin));
+    assert!(!executable_is_authorized("/tmp/evil/trusted-cross-host-plan", pin));
+    // An empty pin degrades to the absolute-path floor, not "match empty".
+    assert!(executable_is_authorized("/opt/tools/trusted-cross-host-plan", Some("")));
+}
+
+#[test]
 fn rejects_missing_duplicate_or_unbounded_bindings() {
     let missing = "trusted-cross-host-plan execute --proposal-id proposal-9 --plan-id plan-9 --action publish --summary x";
     assert_eq!(TrustedPlanBinding::from_command(missing), None);
