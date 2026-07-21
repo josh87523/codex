@@ -740,7 +740,7 @@ mod tests {
     }
 
     #[test]
-    fn trusted_cancel_declines_pending_even_when_plan_action_differs() {
+    fn trusted_decision_cancel_declines_pending_even_when_plan_action_differs() {
         // The user's intent to stop must resolve as a native Cancel/decline,
         // even though the pending plan's own action is publish -- otherwise the
         // approval survives and "取消" silently does nothing.
