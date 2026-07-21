@@ -47,9 +47,15 @@ pub(super) struct TrustedPlanBinding {
 
 impl TrustedPlanBinding {
     pub(super) fn from_command(command: &str) -> Option<Self> {
-        let mut parts = shlex::split(command)?;
-        if let Some(inner) = shell_wrapper_payload(&parts) {
-            parts = shlex::split(inner)?;
+        let parts = shlex::split(command)?;
+        // A trusted plan command must be a direct argv with no shell-active
+        // characters. The pending exec is reconstructed and run through a shell
+        // downstream, so a `bash -lc` wrapper or a `$()` / backtick / `;` / `|`
+        // inside any token would let shell expansion diverge from what was
+        // validated here and shown to the user. Fail closed rather than approve
+        // an exec whose real effect we cannot vouch for.
+        if parts.iter().any(|part| contains_shell_metachar(part)) {
+            return None;
         }
 
         let args = trusted_plan_args(&parts)?;
