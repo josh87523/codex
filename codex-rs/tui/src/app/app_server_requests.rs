@@ -779,7 +779,10 @@ mod tests {
             panic!("cancel must resolve as a native decline even on a publish plan");
         };
         assert_eq!(resolution.approval_id, "approval-4");
-        assert_eq!(resolution.decision, CommandExecutionApprovalDecision::Cancel);
+        assert_eq!(
+            resolution.decision,
+            CommandExecutionApprovalDecision::Cancel
+        );
     }
 
     #[test]
