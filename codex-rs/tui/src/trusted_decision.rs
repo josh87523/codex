@@ -96,13 +96,14 @@ impl TrustedPlanBinding {
 
 fn trusted_plan_args(parts: &[String]) -> Option<&[String]> {
     // The executor (or the script it runs) must be referenced by an absolute
-    // path, never a bare name resolved through $PATH -- a same-basename binary
-    // planted elsewhere must not be able to collect a one-word approval.
-    // (Anchoring to the canonical install path frozen in the paired manifest is
-    // the stronger follow-up before live activation.)
+    // path, never a bare name resolved through $PATH. When the operator pins the
+    // canonical install path (CODEX_TRUSTED_PLAN_PATH, set to the promoted
+    // executor location from the paired manifest), the approved command must
+    // reference exactly that path -- closing the same-basename-elsewhere disguise.
+    let pinned = std::env::var("CODEX_TRUSTED_PLAN_PATH").ok();
     match parts {
         [executable, subcommand, args @ ..]
-            if is_absolute_path(executable)
+            if executable_is_authorized(executable, pinned.as_deref())
                 && matches!(
                     executable_name(executable),
                     Some(TRUSTED_PLAN_SCRIPT | TRUSTED_PLAN_BINARY)
@@ -113,13 +114,26 @@ fn trusted_plan_args(parts: &[String]) -> Option<&[String]> {
         }
         [python, script, subcommand, args @ ..]
             if matches!(executable_name(python), Some("python" | "python3"))
-                && is_absolute_path(script)
+                && executable_is_authorized(script, pinned.as_deref())
                 && executable_name(script) == Some(TRUSTED_PLAN_SCRIPT)
                 && subcommand == "execute" =>
         {
             Some(args)
         }
         _ => None,
+    }
+}
+
+/// A trusted plan executable must be an absolute path, and -- when a canonical
+/// install path is pinned -- exactly that path. Absent a pin, absolute is the
+/// floor. Pure (path string only) so the trust rule stays unit testable.
+fn executable_is_authorized(path: &str, pinned: Option<&str>) -> bool {
+    if !is_absolute_path(path) {
+        return false;
+    }
+    match pinned {
+        Some(expected) if !expected.is_empty() => path == expected,
+        _ => true,
     }
 }
 
