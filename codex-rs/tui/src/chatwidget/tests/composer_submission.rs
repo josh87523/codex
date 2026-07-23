@@ -57,7 +57,7 @@ async fn ordinary_direct_message_invalidates_trusted_decision_context() {
 
     chat.handle_composer_input_result(
         InputResult::Submitted {
-            text: "请发布".to_string(),
+            text: "继续讨论发布范围".to_string(),
             text_elements: Vec::new(),
         },
         /*had_modal_or_popup*/ false,
@@ -71,6 +71,35 @@ async fn ordinary_direct_message_invalidates_trusted_decision_context() {
             } if observed_thread_id == thread_id
         ))
     );
+}
+
+#[tokio::test]
+async fn rich_text_submission_cannot_form_a_trusted_decision() {
+    let (mut chat, mut rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
+    let thread_id = ThreadId::new();
+    chat.thread_id = Some(thread_id);
+    drain_insert_history(&mut rx);
+
+    chat.handle_composer_input_result(
+        InputResult::Submitted {
+            text: "发布".to_string(),
+            text_elements: vec![TextElement::new((0..6).into(), Some("引用".to_string()))],
+        },
+        /*had_modal_or_popup*/ false,
+    );
+
+    let events = std::iter::from_fn(|| rx.try_recv().ok()).collect::<Vec<_>>();
+    assert!(
+        events
+            .iter()
+            .all(|event| !matches!(event, AppEvent::TrustedDecisionInput { .. }))
+    );
+    assert!(events.iter().any(|event| matches!(
+        event,
+        AppEvent::TrustedDecisionContextChanged {
+            thread_id: observed_thread_id,
+        } if *observed_thread_id == thread_id
+    )));
 }
 
 #[tokio::test]

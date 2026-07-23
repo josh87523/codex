@@ -22,7 +22,12 @@ impl ChatWidget {
                 text,
                 text_elements,
             } => {
-                if let Some(action) = crate::trusted_decision::parse_interactive_decision(&text)
+                // Rich-text references and mentions can carry injected or
+                // transformed content that the one-line decision parser cannot
+                // attest. They remain ordinary user messages and therefore
+                // invalidate any pending trusted-decision context.
+                if text_elements.is_empty()
+                    && let Some(action) = crate::trusted_decision::parse_interactive_decision(&text)
                     && let Some(thread_id) = self.thread_id()
                 {
                     self.app_event_tx

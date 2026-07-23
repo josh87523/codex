@@ -27,11 +27,37 @@ impl TrustedDecisionAction {
 }
 
 pub(crate) fn parse_interactive_decision(text: &str) -> Option<TrustedDecisionAction> {
-    match text.trim() {
-        "审批通过" => Some(TrustedDecisionAction::Approve),
-        "合并" => Some(TrustedDecisionAction::Merge),
-        "发布" => Some(TrustedDecisionAction::Publish),
-        "取消" => Some(TrustedDecisionAction::Cancel),
+    // Reject transport/control characters before trimming. Otherwise a copied
+    // multiline or replayed string such as "发布\\n" could normalize into a
+    // one-word approval. The two Unicode line separators close the same gap
+    // for pasted rich text.
+    if text
+        .chars()
+        .any(|character| character.is_control() || matches!(character, '\u{2028}' | '\u{2029}'))
+        || text.contains('`')
+        || text.contains("http://")
+        || text.contains("https://")
+    {
+        return None;
+    }
+    let normalized = text.trim().trim_end_matches(['吧', '。', '！', '!']);
+    let normalized = normalized
+        .strip_prefix("麻烦你")
+        .or_else(|| normalized.strip_prefix("请你"))
+        .or_else(|| normalized.strip_prefix("请"))
+        .unwrap_or(normalized);
+    let normalized = normalized.strip_prefix("帮我").unwrap_or(normalized);
+    match normalized {
+        "审批通过" | "审批通过当前改动" | "允许执行当前操作" => {
+            Some(TrustedDecisionAction::Approve)
+        }
+        "合并" | "合并当前改动" | "合并当前PR" => Some(TrustedDecisionAction::Merge),
+        "发布" | "上线" | "部署" | "发布当前版本" | "上线当前版本" => {
+            Some(TrustedDecisionAction::Publish)
+        }
+        "取消" | "取消当前操作" | "撤销刚才的授权" => {
+            Some(TrustedDecisionAction::Cancel)
+        }
         _ => None,
     }
 }

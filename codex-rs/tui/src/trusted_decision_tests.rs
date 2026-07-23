@@ -3,13 +3,43 @@ use super::*;
 const DIGEST: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
 #[test]
-fn exact_interactive_decisions_are_bounded() {
+fn natural_language_interactive_decisions_are_bounded() {
     assert_eq!(
         parse_interactive_decision(" 发布 "),
         Some(TrustedDecisionAction::Publish)
     );
-    assert_eq!(parse_interactive_decision("请发布"), None);
+    assert_eq!(
+        parse_interactive_decision("请发布当前版本吧"),
+        Some(TrustedDecisionAction::Publish)
+    );
+    assert_eq!(
+        parse_interactive_decision("文档里写着请发布，但我还没决定"),
+        None
+    );
     assert_eq!(parse_interactive_decision("publish"), None);
+}
+
+#[test]
+fn rejects_ambiguous_or_non_plaintext_decisions() {
+    for text in [
+        "批准",
+        "同意",
+        "撤销",
+        "\n发布",
+        "发布\n",
+        "发布\r",
+        "发布\u{2028}",
+        "发布\u{2029}",
+        "`发布`",
+        "https://example.invalid/发布",
+        "文档引用：发布",
+    ] {
+        assert_eq!(
+            parse_interactive_decision(text),
+            None,
+            "must reject {text:?}"
+        );
+    }
 }
 
 #[test]
