@@ -65,6 +65,14 @@ impl App {
         notification: ServerNotification,
     ) {
         match &notification {
+            ServerNotification::TurnCompleted(notification) => {
+                self.pending_app_server_requests
+                    .invalidate_trusted_decisions(&notification.thread_id);
+            }
+            ServerNotification::ThreadClosed(notification) => {
+                self.pending_app_server_requests
+                    .invalidate_trusted_decisions(&notification.thread_id);
+            }
             ServerNotification::ServerRequestResolved(notification) => {
                 if let Some(request) = self
                     .pending_app_server_requests

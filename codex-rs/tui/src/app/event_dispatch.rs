@@ -494,6 +494,56 @@ impl App {
             AppEvent::SubmitThreadOp { thread_id, op } => {
                 self.submit_thread_op(app_server, thread_id, op).await?;
             }
+            AppEvent::TrustedDecisionInput { thread_id, action } => {
+                let active_turn_id = self.active_turn_id_for_thread(thread_id).await;
+                let outcome = active_turn_id.as_deref().map_or(
+                    super::app_server_requests::TrustedDecisionOutcome::Rejected(
+                        "当前回合已经结束，原决定已失效。",
+                    ),
+                    |active_turn_id| {
+                        self.pending_app_server_requests.take_trusted_decision(
+                            &thread_id.to_string(),
+                            active_turn_id,
+                            action,
+                        )
+                    },
+                );
+                match outcome {
+                    super::app_server_requests::TrustedDecisionOutcome::Resolved(resolution) => {
+                        tracing::info!(
+                            proposal_id = %resolution.proposal_id,
+                            plan_id = %resolution.plan_id,
+                            plan_digest = %resolution.plan_digest,
+                            command = %resolution.command,
+                            cwd = ?resolution.cwd,
+                            "resolving one TUI-bound trusted execution decision"
+                        );
+                        self.chat_widget.add_info_message(
+                            format!("已接受一次决定：{}", resolution.summary),
+                            Some(
+                                "系统只会执行当前绑定计划；目标或证据变化会自动失效。".to_string(),
+                            ),
+                        );
+                        self.submit_thread_op(
+                            app_server,
+                            thread_id,
+                            AppCommand::ExecApproval {
+                                id: resolution.approval_id,
+                                turn_id: Some(resolution.turn_id),
+                                decision: resolution.decision,
+                            },
+                        )
+                        .await?;
+                    }
+                    super::app_server_requests::TrustedDecisionOutcome::Rejected(reason) => {
+                        self.chat_widget.add_error_message(reason.to_string());
+                    }
+                }
+            }
+            AppEvent::TrustedDecisionContextChanged { thread_id } => {
+                self.pending_app_server_requests
+                    .invalidate_trusted_decisions(&thread_id.to_string());
+            }
             AppEvent::ThreadHistoryEntryResponse { thread_id, event } => {
                 self.enqueue_thread_history_entry_response(thread_id, event)
                     .await?;
@@ -2005,6 +2055,8 @@ impl App {
                 self.open_agent_picker(app_server).await;
             }
             AppEvent::SelectAgentThread(thread_id) => {
+                self.pending_app_server_requests
+                    .invalidate_all_trusted_decisions();
                 self.select_agent_thread_and_discard_side(tui, app_server, thread_id)
                     .await?;
             }

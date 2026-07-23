@@ -10,6 +10,99 @@ use pretty_assertions::assert_eq;
 use std::collections::VecDeque;
 
 #[tokio::test]
+async fn exact_trusted_decision_only_comes_from_direct_composer_submission() {
+    let (mut chat, mut rx, mut op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
+    let thread_id = ThreadId::new();
+    chat.thread_id = Some(thread_id);
+    drain_insert_history(&mut rx);
+
+    chat.handle_composer_input_result(
+        InputResult::Submitted {
+            text: "发布".to_string(),
+            text_elements: Vec::new(),
+        },
+        /*had_modal_or_popup*/ false,
+    );
+
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(AppEvent::TrustedDecisionInput {
+            thread_id: observed_thread_id,
+            action: crate::trusted_decision::TrustedDecisionAction::Publish,
+        }) if observed_thread_id == thread_id
+    ));
+    assert_no_submit_op(&mut op_rx);
+
+    chat.handle_composer_input_result(
+        InputResult::Queued {
+            text: "发布".to_string(),
+            text_elements: Vec::new(),
+            action: QueuedInputAction::Plain,
+            pending_pastes: Vec::new(),
+        },
+        /*had_modal_or_popup*/ false,
+    );
+    assert!(
+        std::iter::from_fn(|| rx.try_recv().ok())
+            .all(|event| !matches!(event, AppEvent::TrustedDecisionInput { .. }))
+    );
+}
+
+#[tokio::test]
+async fn ordinary_direct_message_invalidates_trusted_decision_context() {
+    let (mut chat, mut rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
+    let thread_id = ThreadId::new();
+    chat.thread_id = Some(thread_id);
+    drain_insert_history(&mut rx);
+
+    chat.handle_composer_input_result(
+        InputResult::Submitted {
+            text: "继续讨论发布范围".to_string(),
+            text_elements: Vec::new(),
+        },
+        /*had_modal_or_popup*/ false,
+    );
+
+    assert!(
+        std::iter::from_fn(|| rx.try_recv().ok()).any(|event| matches!(
+            event,
+            AppEvent::TrustedDecisionContextChanged {
+                thread_id: observed_thread_id,
+            } if observed_thread_id == thread_id
+        ))
+    );
+}
+
+#[tokio::test]
+async fn rich_text_submission_cannot_form_a_trusted_decision() {
+    let (mut chat, mut rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
+    let thread_id = ThreadId::new();
+    chat.thread_id = Some(thread_id);
+    drain_insert_history(&mut rx);
+
+    chat.handle_composer_input_result(
+        InputResult::Submitted {
+            text: "发布".to_string(),
+            text_elements: vec![TextElement::new((0..6).into(), Some("引用".to_string()))],
+        },
+        /*had_modal_or_popup*/ false,
+    );
+
+    let events = std::iter::from_fn(|| rx.try_recv().ok()).collect::<Vec<_>>();
+    assert!(
+        events
+            .iter()
+            .all(|event| !matches!(event, AppEvent::TrustedDecisionInput { .. }))
+    );
+    assert!(events.iter().any(|event| matches!(
+        event,
+        AppEvent::TrustedDecisionContextChanged {
+            thread_id: observed_thread_id,
+        } if *observed_thread_id == thread_id
+    )));
+}
+
+#[tokio::test]
 async fn parent_owned_thread_blocks_all_direct_input_entry_points() {
     let (mut chat, mut rx, mut op_rx) =
         make_chatwidget_manual(/*model_override*/ Some("gpt-5")).await;

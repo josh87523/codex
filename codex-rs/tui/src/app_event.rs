@@ -46,6 +46,7 @@ use crate::bottom_pane::StatusLineItem;
 use crate::bottom_pane::TerminalTitleItem;
 use crate::chatwidget::UserMessage;
 use crate::goal_files::GoalDraft;
+use crate::trusted_decision::TrustedDecisionAction;
 use codex_app_server_protocol::AskForApproval;
 use codex_config::types::ApprovalsReviewer;
 use codex_features::Feature;
@@ -192,6 +193,17 @@ pub(crate) enum AppEvent {
     SubmitThreadOp {
         thread_id: ThreadId,
         op: AppCommand,
+    },
+
+    /// Resolve one fully bound execution proposal from a direct keyboard submission.
+    TrustedDecisionInput {
+        thread_id: ThreadId,
+        action: TrustedDecisionAction,
+    },
+
+    /// Invalidate an unconsumed decision when the user submits any other message.
+    TrustedDecisionContextChanged {
+        thread_id: ThreadId,
     },
 
     /// Interrupt, fork, and retry a safety-buffered turn with the server-selected model.
