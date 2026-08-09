@@ -190,6 +190,10 @@ impl ExecCommandHandler {
         let sandbox_permissions =
             resolve_sandbox_permissions(args.sandbox_permissions, args.justification.as_deref())?;
         let hook_command = args.cmd.clone();
+        let hook_workdir = environment_args
+            .workdir
+            .clone()
+            .filter(|workdir| !workdir.is_empty());
         // TODO(anp) wire PathUri through implicit skills instead of skipping on foreign paths
         if let Some(native_cwd) = native_cwd.as_ref() {
             maybe_emit_implicit_skill_invocation(
@@ -354,6 +358,7 @@ impl ExecCommandHandler {
                 original_token_count: None,
                 output_omitted_bytes: None,
                 hook_command: None,
+                hook_workdir: None,
             }));
         }
 
@@ -364,6 +369,7 @@ impl ExecCommandHandler {
                     command,
                     shell_type,
                     hook_command: hook_command.clone(),
+                    hook_workdir: hook_workdir.clone(),
                     process_id,
                     yield_time_ms,
                     max_output_tokens,
@@ -408,6 +414,7 @@ impl ExecCommandHandler {
                     original_token_count: Some(original_token_count),
                     output_omitted_bytes,
                     hook_command: Some(hook_command),
+                    hook_workdir,
                 }))
             }
             Err(err) => Err(FunctionCallError::RespondToModel(format!(
@@ -427,12 +434,19 @@ impl CoreToolRuntime for ExecCommandHandler {
             return None;
         };
 
-        parse_arguments::<ExecCommandArgs>(arguments)
-            .ok()
-            .map(|args| PreToolUsePayload {
-                tool_name: HookToolName::bash(),
-                tool_input: serde_json::json!({ "command": args.cmd }),
-            })
+        let args = parse_arguments::<ExecCommandArgs>(arguments).ok()?;
+        let workdir = parse_arguments::<ExecCommandEnvironmentArgs>(arguments)
+            .ok()?
+            .workdir
+            .filter(|workdir| !workdir.is_empty());
+        let mut tool_input = serde_json::json!({ "command": args.cmd });
+        if let Some(workdir) = workdir {
+            tool_input["workdir"] = serde_json::Value::String(workdir);
+        }
+        Some(PreToolUsePayload {
+            tool_name: HookToolName::bash(),
+            tool_input,
+        })
     }
 
     fn with_updated_hook_input(

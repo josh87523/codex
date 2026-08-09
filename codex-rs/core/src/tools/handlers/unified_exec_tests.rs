@@ -305,6 +305,41 @@ async fn exec_command_pre_tool_use_payload_uses_raw_command() {
 }
 
 #[tokio::test]
+async fn exec_command_pre_tool_use_payload_includes_workdir() {
+    let payload = ToolPayload::Function {
+        arguments: serde_json::json!({
+            "cmd": "printf exec command",
+            "workdir": "/tmp/repo",
+        })
+        .to_string(),
+    };
+    let (session, turn) = make_session_and_context().await;
+    let turn = Arc::new(turn);
+    let handler = ExecCommandHandler::default();
+
+    assert_eq!(
+        handler.pre_tool_use_payload(&ToolInvocation {
+            session: session.into(),
+            step_context: StepContext::for_test(Arc::clone(&turn)),
+            turn,
+            cancellation_token: tokio_util::sync::CancellationToken::new(),
+            tracker: Arc::new(Mutex::new(TurnDiffTracker::new())),
+            call_id: "call-workdir".to_string(),
+            tool_name: codex_tools::ToolName::plain("exec_command"),
+            source: crate::tools::context::ToolCallSource::Direct,
+            payload,
+        }),
+        Some(crate::tools::registry::PreToolUsePayload {
+            tool_name: HookToolName::bash(),
+            tool_input: serde_json::json!({
+                "command": "printf exec command",
+                "workdir": "/tmp/repo",
+            }),
+        })
+    );
+}
+
+#[tokio::test]
 async fn exec_command_pre_tool_use_payload_skips_write_stdin() {
     let payload = ToolPayload::Function {
         arguments: serde_json::json!({ "chars": "echo hi" }).to_string(),
@@ -332,7 +367,12 @@ async fn exec_command_pre_tool_use_payload_skips_write_stdin() {
 #[tokio::test]
 async fn exec_command_post_tool_use_payload_uses_output_for_noninteractive_one_shot_commands() {
     let payload = ToolPayload::Function {
-        arguments: serde_json::json!({ "cmd": "echo three", "tty": false }).to_string(),
+        arguments: serde_json::json!({
+            "cmd": "echo three",
+            "tty": false,
+            "workdir": "/tmp/repo",
+        })
+        .to_string(),
     };
     let output = ExecCommandToolOutput {
         event_call_id: "call-43".to_string(),
@@ -346,6 +386,7 @@ async fn exec_command_post_tool_use_payload_uses_output_for_noninteractive_one_s
         original_token_count: None,
         output_omitted_bytes: None,
         hook_command: Some("echo three".to_string()),
+        hook_workdir: Some("/tmp/repo".to_string()),
     };
     let invocation = invocation_for_payload("exec_command", "call-43", payload).await;
     let handler = ExecCommandHandler::default();
@@ -354,7 +395,10 @@ async fn exec_command_post_tool_use_payload_uses_output_for_noninteractive_one_s
         Some(crate::tools::registry::PostToolUsePayload {
             tool_name: HookToolName::bash(),
             tool_use_id: "call-43".to_string(),
-            tool_input: serde_json::json!({ "command": "echo three" }),
+            tool_input: serde_json::json!({
+                "command": "echo three",
+                "workdir": "/tmp/repo",
+            }),
             tool_response: serde_json::json!("three"),
         })
     );
@@ -377,6 +421,7 @@ async fn exec_command_post_tool_use_payload_uses_output_for_interactive_completi
         original_token_count: None,
         output_omitted_bytes: None,
         hook_command: Some("echo three".to_string()),
+        hook_workdir: None,
     };
     let invocation = invocation_for_payload("exec_command", "call-44", payload).await;
     let handler = ExecCommandHandler::default();
@@ -409,6 +454,7 @@ async fn exec_command_post_tool_use_payload_skips_running_sessions() {
         original_token_count: None,
         output_omitted_bytes: None,
         hook_command: Some("echo three".to_string()),
+        hook_workdir: None,
     };
     let invocation = invocation_for_payload("exec_command", "call-45", payload).await;
     let handler = ExecCommandHandler::default();
@@ -436,6 +482,7 @@ async fn write_stdin_post_tool_use_payload_uses_original_exec_call_id_and_comman
         original_token_count: None,
         output_omitted_bytes: None,
         hook_command: Some("sleep 1; echo finished".to_string()),
+        hook_workdir: Some("/tmp/repo".to_string()),
     };
     let invocation = invocation_for_payload("write_stdin", "write-stdin-call", payload).await;
     let handler = WriteStdinHandler;
@@ -445,7 +492,10 @@ async fn write_stdin_post_tool_use_payload_uses_original_exec_call_id_and_comman
         Some(crate::tools::registry::PostToolUsePayload {
             tool_name: HookToolName::bash(),
             tool_use_id: "exec-call-45".to_string(),
-            tool_input: serde_json::json!({ "command": "sleep 1; echo finished" }),
+            tool_input: serde_json::json!({
+                "command": "sleep 1; echo finished",
+                "workdir": "/tmp/repo",
+            }),
             tool_response: serde_json::json!("finished\n"),
         })
     );
@@ -468,6 +518,7 @@ async fn write_stdin_post_tool_use_payload_keeps_parallel_session_metadata_separ
         original_token_count: None,
         output_omitted_bytes: None,
         hook_command: Some("sleep 2; echo alpha".to_string()),
+        hook_workdir: Some("/tmp/alpha".to_string()),
     };
     let output_b = ExecCommandToolOutput {
         event_call_id: "exec-call-b".to_string(),
@@ -481,6 +532,7 @@ async fn write_stdin_post_tool_use_payload_keeps_parallel_session_metadata_separ
         original_token_count: None,
         output_omitted_bytes: None,
         hook_command: Some("sleep 1; echo beta".to_string()),
+        hook_workdir: Some("/tmp/beta".to_string()),
     };
     let invocation_b = invocation_for_payload("write_stdin", "write-call-b", payload.clone()).await;
     let invocation_a = invocation_for_payload("write_stdin", "write-call-a", payload).await;
@@ -497,13 +549,19 @@ async fn write_stdin_post_tool_use_payload_keeps_parallel_session_metadata_separ
             Some(crate::tools::registry::PostToolUsePayload {
                 tool_name: HookToolName::bash(),
                 tool_use_id: "exec-call-b".to_string(),
-                tool_input: serde_json::json!({ "command": "sleep 1; echo beta" }),
+                tool_input: serde_json::json!({
+                    "command": "sleep 1; echo beta",
+                    "workdir": "/tmp/beta",
+                }),
                 tool_response: serde_json::json!("beta\n"),
             }),
             Some(crate::tools::registry::PostToolUsePayload {
                 tool_name: HookToolName::bash(),
                 tool_use_id: "exec-call-a".to_string(),
-                tool_input: serde_json::json!({ "command": "sleep 2; echo alpha" }),
+                tool_input: serde_json::json!({
+                    "command": "sleep 2; echo alpha",
+                    "workdir": "/tmp/alpha",
+                }),
                 tool_response: serde_json::json!("alpha\n"),
             }),
         ]

@@ -325,6 +325,7 @@ pub struct ExecCommandToolOutput {
     /// Bytes omitted by the output collection cap before model-facing truncation.
     pub output_omitted_bytes: Option<NonZeroUsize>,
     pub hook_command: Option<String>,
+    pub hook_workdir: Option<String>,
 }
 
 impl ToolOutput for ExecCommandToolOutput {
@@ -356,9 +357,12 @@ impl ToolOutput for ExecCommandToolOutput {
     }
 
     fn post_tool_use_input(&self, _payload: &ToolPayload) -> Option<JsonValue> {
-        self.hook_command
-            .as_ref()
-            .map(|command| serde_json::json!({ "command": command }))
+        let command = self.hook_command.as_ref()?;
+        let mut tool_input = serde_json::json!({ "command": command });
+        if let Some(workdir) = self.hook_workdir.as_ref() {
+            tool_input["workdir"] = JsonValue::String(workdir.clone());
+        }
+        Some(tool_input)
     }
 
     fn post_tool_use_response(&self, _call_id: &str, _payload: &ToolPayload) -> Option<JsonValue> {

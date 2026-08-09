@@ -104,6 +104,9 @@ async fn exec_command_with_tty(
     let cwd = workdir
         .as_ref()
         .map_or_else(|| turn.cwd.clone(), |workdir| turn.cwd.join(workdir));
+    let hook_workdir = workdir
+        .as_ref()
+        .map(|workdir| workdir.to_string_lossy().into_owned());
     let command = vec!["bash".to_string(), "-lc".to_string(), cmd.to_string()];
     let request = test_exec_request(turn, command.clone(), cwd.clone(), shell_env());
 
@@ -136,6 +139,7 @@ async fn exec_command_with_tty(
             cwd: cwd.clone().into(),
             initial_exec_command_active: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             hook_command: cmd.to_string(),
+            hook_workdir: hook_workdir.clone(),
             tty,
             network_approval: None,
             session: Arc::downgrade(session),
@@ -196,6 +200,7 @@ async fn exec_command_with_tty(
         original_token_count: Some(original_token_count),
         output_omitted_bytes,
         hook_command: Some(cmd.to_string()),
+        hook_workdir,
     })
 }
 
@@ -393,6 +398,44 @@ async fn unified_exec_persists_across_requests() -> anyhow::Result<()> {
     assert!(session.terminate_background_terminal(process_id).await);
     assert!(!session.terminate_background_terminal(process_id).await);
     assert!(session.list_background_terminals().await.is_empty());
+
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn write_stdin_completion_preserves_initial_hook_workdir() -> anyhow::Result<()> {
+    skip_if_sandbox!(Ok(()));
+
+    let (session, turn) = test_session_and_turn().await;
+    let command = "sleep 0.2; echo finished";
+    let hook_workdir = PathBuf::from(".");
+    let open_shell = exec_command(
+        &session,
+        &turn,
+        command,
+        /*yield_time_ms*/ 10,
+        Some(hook_workdir.clone()),
+    )
+    .await?;
+    let process_id = open_shell.process_id.expect("expected process id");
+
+    let completed = write_stdin(
+        &session,
+        process_id,
+        "",
+        /*yield_time_ms*/ 2_500,
+    )
+    .await?;
+
+    assert_eq!(
+        (
+            completed.event_call_id.as_str(),
+            completed.hook_command.as_deref(),
+            completed.hook_workdir.as_deref(),
+            completed.process_id,
+        ),
+        ("call", Some(command), hook_workdir.to_str(), None)
+    );
 
     Ok(())
 }
@@ -609,6 +652,7 @@ async fn terminating_initial_exec_command_rechecks_initial_response_state() -> a
             cwd: cwd.into(),
             initial_exec_command_active: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             hook_command: "sleep 60".to_string(),
+            hook_workdir: None,
             tty: true,
             network_approval: None,
             session: Arc::downgrade(&session),
@@ -682,6 +726,7 @@ async fn terminating_during_stdin_poll_returns_exited_response() -> anyhow::Resu
             cwd: cwd.into(),
             initial_exec_command_active: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             hook_command: "sleep 60".to_string(),
+            hook_workdir: None,
             tty: true,
             network_approval: None,
             session: Arc::downgrade(&session),
