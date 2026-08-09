@@ -233,6 +233,7 @@ struct PreparedProcessHandles {
     network_approval: Option<DeferredNetworkApproval>,
     call_id: String,
     hook_command: String,
+    hook_workdir: Option<String>,
     process_id: i32,
     tty: bool,
 }
@@ -506,6 +507,7 @@ impl UnifiedExecProcessManager {
                 context,
                 &request.command,
                 request.hook_command.clone(),
+                request.hook_workdir.clone(),
                 cwd.clone(),
                 plugin_attribution.clone(),
                 start,
@@ -694,6 +696,7 @@ impl UnifiedExecProcessManager {
             original_token_count: Some(original_token_count),
             output_omitted_bytes,
             hook_command: Some(request.hook_command.clone()),
+            hook_workdir: request.hook_workdir.clone(),
         };
 
         Ok(response)
@@ -726,6 +729,7 @@ impl UnifiedExecProcessManager {
             network_approval,
             call_id,
             hook_command,
+            hook_workdir,
             process_id,
             tty,
             ..
@@ -857,6 +861,7 @@ impl UnifiedExecProcessManager {
             original_token_count: Some(original_token_count),
             output_omitted_bytes,
             hook_command: Some(hook_command),
+            hook_workdir,
         };
 
         let should_emit_interaction = !request.input.is_empty() || response.process_id.is_some();
@@ -934,6 +939,7 @@ impl UnifiedExecProcessManager {
             network_approval: entry.network_approval.clone(),
             call_id: entry.call_id.clone(),
             hook_command: entry.hook_command.clone(),
+            hook_workdir: entry.hook_workdir.clone(),
             process_id: entry.process_id,
             tty: entry.tty,
         })
@@ -946,6 +952,7 @@ impl UnifiedExecProcessManager {
         context: &UnifiedExecContext,
         command: &[String],
         hook_command: String,
+        hook_workdir: Option<String>,
         cwd: PathUri,
         plugin_attribution: Option<PluginCommandAttribution>,
         started_at: Instant,
@@ -963,6 +970,7 @@ impl UnifiedExecProcessManager {
             cwd: cwd.clone(),
             initial_exec_command_active,
             hook_command,
+            hook_workdir,
             tty,
             network_approval,
             session: Arc::downgrade(&context.session),
